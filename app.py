@@ -1,5 +1,4 @@
 """Flask-сервер YouTube → Книга.
-
 Порт API-маршрутов веб-версии (src/app/api/convert-stream/route.ts и
 src/app/api/ai-stream/route.ts) и утилиты src/lib/y2b/stream.ts:
 SSE-поток с событиями start/log/progress/text/file/done/error, файлы
