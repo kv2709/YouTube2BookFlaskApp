@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>YouTube → Книга</title>
+  <style>
+    :root {
+      --bg: #f6f6f7;
+      --card: #ffffff;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --muted: #71717a;
+      --accent: #18181b;
+      --accent-text: #fafafa;
+      --error: #dc2626;
+      --ok: #16a34a;
+      --warn: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 32px 16px;
+      line-height: 1.5;
+    }
+    .wrap { width: 100%; max-width: 48rem; }
+    h1 { font-size: 1.5rem; margin: 0 0 1.5rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 24px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.04);
+    }
+    .card h2 { margin: 0 0 4px; font-size: 1.125rem; }
+    .card p.desc { margin: 0 0 16px; color: var(--muted); font-size: .875rem; }
+    label { display: block; font-size: .875rem; font-weight: 500; margin: 12px 0 4px; }
+    input[type=text], input[type=password], select, textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font: inherit;
+      background: var(--card);
+      color: var(--text);
+    }
+    textarea { min-height: 96px; resize: vertical; }
+    input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .row { display: flex; gap: 12px; }
+    .row > div { flex: 1; }
+    .check { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    .check input { width: 16px; height: 16px; }
+    .check label { margin: 0; font-weight: 400; }
+    button {
+      margin-top: 16px;
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      border-radius: 8px;
+      padding: 10px 18px;
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { opacity: .9; }
+    button:disabled { opacity: .5; cursor: default; }
+    .alert {
+      margin-top: 12px;
+      border: 1px solid var(--error);
+      background: #fef2f2;
+      color: var(--error);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: .875rem;
+    }
+    .progress-outer {
+      height: 8px;
+      background: var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 16px;
+    }
+    .progress-inner {
+      height: 100%;
+      width: 0;
+      background: var(--accent);
+      transition: width .2s;
+    }
+    .progress-text { color: var(--muted); font-size: .8125rem; margin-top: 4px; }
+    .logs {
+      margin-top: 12px;
+      max-height: 200px;
+      overflow-y: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: .75rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .files { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+    .file-btn {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-size: .875rem;
+    }
+    .file-btn:hover { background: var(--bg); }
+    .hint { color: var(--muted); font-size: .75rem; }
+    .hint a { color: inherit; }
+    .hidden { display: none; }
+    .done-note { margin-top: 12px; color: var(--ok); font-size: .875rem; }
+    .custom-fields { margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>📚 YouTube → Книга</h1>
+
+    <div class="card">
+      <h2>Видео → книга</h2>
+      <p class="desc">Вставьте ссылку на YouTube-видео — субтитры будут собраны в книгу.</p>
+
+      <label for="url">Ссылка на YouTube-видео *</label>
+      <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." />
+
+      <label for="title">Название книги (необязательно)</label>
+      <input type="text" id="title" placeholder="Будет взято из ссылки, если оставить пустым" />
+
+      <label for="format">Формат файлов</label>
+      <select id="format">
+        <option value="fb2">FB2 — для электронных книг</option>
+        <option value="pdf">PDF — как в типографии</option>
+        <option value="both" selected>Оба формата (FB2 + PDF)</option>
+      </select>
+
+      <button id="conv-btn">Начать конвертацию</button>
+      <div id="conv-alert" class="alert hidden"></div>
+
+      <div id="conv-progress-block" class="hidden">
+        <div class="progress-outer"><div id="conv-progress-inner" class="progress-inner"></div></div>
+        <div id="conv-progress-text" class="progress-text"></div>
+        <div id="conv-logs" class="logs"></div>
+      </div>
+      <div id="conv-done" class="done-note hidden">🎉 Конвертация завершена — файлы ниже.</div>
+      <div id="conv-files" class="files"></div>
+    </div>
+
+    <div class="card">
+      <h2>ИИ-обработка</h2>
+      <p class="desc">Необязательно: переписать субтитры в структурированную книгу с помощью нейросети. Текст берётся из последней конвертации.</p>
+
+      <label for="provider">Провайдер</label>
+      <select id="provider">
+        <option value="openrouter">OpenRouter — БЕСПЛАТНО (рекомендуется)</option>
+        <option value="gemini">Google Gemini — бесплатный тариф</option>
+        <option value="deepseek">DeepSeek (платный!)</option>
+        <option value="own_provider">✏️ Свой провайдер</option>
+      </select>
+      <p id="provider-hint" class="hint" style="margin-top:6px"></p>
+
+      <div id="custom-fields" class="custom-fields hidden">
+        <label for="cp-name">Название провайдера</label>
+        <input type="text" id="cp-name" value="Свой провайдер" />
+        <label for="cp-url">Base URL (OpenAI-совместимый API)</label>
+        <input type="text" id="cp-url" placeholder="https://api.example.com/v1" />
+        <label for="cp-models">Модели (через запятую)</label>
+        <input type="text" id="cp-models" placeholder="model-1, model-2" />
+      </div>
+
+      <div class="row">
+        <div>
+          <label for="model">Модель</label>
+          <select id="model"></select>
+        </div>
+        <div>
+          <label for="api-key">API-ключ *</label>
+          <input type="password" id="api-key" placeholder="Ключ не сохраняется на сервере" />
+        </div>
+      </div>
+
+      <label>Режимы обработки</label>
+      <div class="check"><input type="checkbox" id="mode-structured" checked /><label for="mode-structured">📖 Структурированный конспект (_01)</label></div>
+      <div class="check"><input type="checkbox" id="mode-summary" /><label for="mode-summary">⚡ Краткая выжимка TL;DR (_02)</label></div>
+      <div class="check"><input type="checkbox" id="mode-insights" /><label for="mode-insights">💡 Основные мысли и инсайты (_03)</label></div>
+      <div class="check"><input type="checkbox" id="mode-questions" /><label for="mode-questions">❓ Вопросы для самопроверки (_04)</label></div>
+
+      <button id="ai-btn">Обработать через ИИ</button>
+      <div id="ai-alert" class="alert hidden"></div>
+
+      <div id="ai-progress-block" class="hidden">
+        <div class="progress-outer"><div id="ai-progress-inner" class="progress-inner"></div></div>
+        <div id="ai-progress-text" class="progress-text"></div>
+        <div id="ai-logs" class="logs"></div>
+      </div>
+      <div id="ai-done" class="done-note hidden">🎉 Обработка завершена — файлы ниже.</div>
+      <div id="ai-files" class="files"></div>
+    </div>
+
+    <p class="hint">Файлы собираются в браузере из данных потока; сервер не хранит состояние.</p>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    const PROVIDERS = {
+      openrouter: {
+        models: ["openrouter/free", "nvidia/nemotron-3-ultra:free", "google/gemma-4-26b-a4b:free",
+                 "z-ai/glm-4.5-air:free", "deepseek/deepseek-r1:free", "qwen/qwen-2.5-72b-instruct:free"],
+        hint: "Регистрация по email, карта не нужна. Ключ: openrouter.ai/keys",
+        keyUrl: "https://openrouter.ai/keys",
+      },
+      gemini: {
+        models: ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-2.5-flash"],
+        hint: "Нужен Google-аккаунт. Ключ: aistudio.google.com/apikey",
+        keyUrl: "https://aistudio.google.com/apikey",
+      },
+      deepseek: {
+        models: ["deepseek-flash", "deepseek-v4-pro"],
+        hint: "Требует предоплату. Ошибка 402 = нет средств на балансе.",
+        keyUrl: "https://platform.deepseek.com/api_keys",
+      },
+      own_provider: { models: [], hint: "OpenAI-совместимый API: укажите адрес, модели и ключ.", keyUrl: "" },
+    };
+
+    let transcriptText = "";
+    let transcriptLang = "ru";
+    let bookTitle = "";
+
+    function fillModels() {
+      const p = PROVIDERS[$("provider").value];
+      const sel = $("model");
+      sel.innerHTML = "";
+      if (p.models.length) {
+        for (const m of p.models) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          sel.appendChild(opt);
+        }
+        sel.disabled = false;
+      } else {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "из списка своего провайдера";
+        sel.appendChild(opt);
+        sel.disabled = true;
+      }
+      $("provider-hint").innerHTML = p.keyUrl
+        ? p.hint + ' <a href="' + p.keyUrl + '" target="_blank" rel="noreferrer">Получить ключ</a>'
+        : p.hint;
+      $("custom-fields").classList.toggle("hidden", $("provider").value !== "own_provider");
+    }
+    $("provider").addEventListener("change", fillModels);
+    fillModels();
+
+    function show(id) { $(id).classList.remove("hidden"); }
+    function hide(id) { $(id).classList.add("hidden"); }
+    function alertBox(id, message) {
+      const box = $(id);
+      if (!message) { box.classList.add("hidden"); return; }
+      box.textContent = message;
+      box.classList.remove("hidden");
+    }
+    function addLog(boxId, message) {
+      const box = $(boxId);
+      box.textContent += message + "\n";
+      box.scrollTop = box.scrollHeight;
+    }
+    function setProgress(prefix, value, text) {
+      show(prefix + "-progress-block");
+      $(prefix + "-progress-inner").style.width = value + "%";
+      $(prefix + "-progress-text").textContent = text || "";
+    }
+    function base64ToUrl(data, contentType) {
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      return URL.createObjectURL(new Blob([bytes], { type: contentType }));
+    }
+    function addFile(boxId, f) {
+      const a = document.createElement("a");
+      a.className = "file-btn";
+      a.href = base64ToUrl(f.data, f.contentType);
+      a.download = f.name;
+      a.textContent = "📄 " + f.name;
+      const size = document.createElement("span");
+      size.className = "hint";
+      size.textContent = Math.round(atob(f.data).length / 1024) + " КБ";
+      a.appendChild(size);
+      $(boxId).appendChild(a);
+    }
+
+    async function streamSse(response, onEvent) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          let event = "message", dataStr = "";
+          for (const line of part.split("\n")) {
+            if (line.startsWith("event: ")) event = line.slice(7);
+            else if (line.startsWith("data: ")) dataStr += line.slice(6);
+          }
+          if (!dataStr) continue;
+          try { onEvent(event, JSON.parse(dataStr)); } catch { /* битые события пропускаем */ }
+        }
+      }
+    }
+
+    function firstError(logsEl) {
+      const lines = logsEl.textContent.split("\n");
+      const line = lines.find((l) => l.startsWith("❌"));
+      return line ? line.slice(2).trim() : null;
+    }
+
+    $("conv-btn").addEventListener("click", async () => {
+      alertBox("conv-alert", null);
+      const url = $("url").value.trim();
+      if (!url) { alertBox("conv-alert", "Пожалуйста, введите ссылку на видео!"); return; }
+
+      $("conv-btn").disabled = true;
+      $("conv-files").innerHTML = "";
+      hide("conv-done");
+      setProgress("conv", 0, "Запускаю...");
+
+      try {
+        const resp = await fetch("/api/convert-stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, title: $("title").value.trim(), format: $("format").value }),
+        });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          alertBox("conv-alert", data.error || "Не удалось запустить конвертацию");
+          return;
+        }
+        let gotError = null;
+        await streamSse(resp, (event, data) => {
+          switch (event) {
+            case "log": addLog("conv-logs", data.message); break;
+            case "progress": setProgress("conv", data.value, data.text); break;
+            case "text": transcriptText = data.text; if (data.lang) transcriptLang = data.lang; break;
+            case "file": addFile("conv-files", data); break;
+            case "done":
+              bookTitle = data.title || bookTitle;
+              if (data.lang) transcriptLang = data.lang;
+              show("conv-done");
+              break;
+            case "error": gotError = data.message; break;
+          }
+        });
+        if (gotError) {
+          setProgress("conv", 100, "❌ Ошибка");
+          alertBox("conv-alert", gotError);
+        }
+      } catch {
+        alertBox("conv-alert", "Сервер недоступен. Попробуйте ещё раз.");
+      } finally {
+        $("conv-btn").disabled = false;
+      }
+    });
+
+    $("ai-btn").addEventListener("click", async () => {
+      alertBox("ai-alert", null);
+      const modes = ["structured", "summary", "insights", "questions"]
+        .filter((m) => $("mode-" + m).checked);
+      if (!transcriptText) { alertBox("ai-alert", "Сначала выполните конвертацию видео."); return; }
+      const apiKey = $("api-key").value.trim();
+      if (!apiKey) { alertBox("ai-alert", "Пожалуйста, введите API-ключ!"); return; }
+      if (!modes.length) { alertBox("ai-alert", "Выберите хотя бы один режим обработки!"); return; }
+      const provider = $("provider").value;
+      const customProvider = provider === "own_provider" ? {
+        name: $("cp-name").value.trim() || "Свой провайдер",
+        base_url: $("cp-url").value.trim(),
+        models: $("cp-models").value.split(",").map((m) => m.trim()).filter(Boolean),
+      } : undefined;
+      if (provider === "own_provider" && !customProvider.base_url) {
+        alertBox("ai-alert", "Укажите Base URL своего провайдера.");
+        return;
+      }
+
+      $("ai-btn").disabled = true;
+      $("ai-files").innerHTML = "";
+      hide("ai-done");
+      setProgress("ai", 0, "Запускаю...");
+
+      try {
+        const resp = await fetch("/api/ai-stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: transcriptText,
+            title: bookTitle || "Книга",
+            lang: transcriptLang,
+            provider,
+            apiKey,
+            model: $("model").value,
+            modes,
+            format: $("format").value,
+            customProvider,
+          }),
+        });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          alertBox("ai-alert", data.error || "Не удалось запустить обработку");
+          return;
+        }
+        let gotError = null;
+        await streamSse(resp, (event, data) => {
+          switch (event) {
+            case "log": addLog("ai-logs", data.message); break;
+            case "progress": setProgress("ai", data.value, data.text); break;
+            case "file": addFile("ai-files", data); break;
+            case "done": show("ai-done"); break;
+            case "error": gotError = data.message; break;
+          }
+        });
+        if (gotError) {
+          setProgress("ai", 100, "❌ Ошибка");
+          alertBox("ai-alert", gotError);
+        }
+      } catch {
+        alertBox("ai-alert", "Сервер недоступен. Попробуйте ещё раз.");
+      } finally {
+        $("ai-btn").disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
