@@ -5,6 +5,7 @@ SSE-поток с событиями start/log/progress/text/file/done/error, ф
 передаются как base64 (StreamFile), состояние в памяти сервера не
 хранится — подходит для Railway/Render и других хостингов.
 """
+# Коментарий для провери кработы git commit -am & git push
 from __future__ import annotations
 
 import base64
