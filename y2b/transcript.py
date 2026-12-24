@@ -1,21 +1,24 @@
 """Получение транскрипта с YouTube и перевод на русский.
-
 Порт src/lib/y2b/transcript.ts (исходник — core/transcript.py):
 русские субтитры → английские + перевод → любой язык.
-Родной перевод YouTube заменён цепочкой бесплатных переводчиков.
 
-Загрузка субтитров многоступенчатая:
-1) библиотека youtube-transcript-api (внутренний API плеера → страница видео);
-2) собственный запрос к внутреннему API плеера (ANDROID-клиент);
-3) разбор страницы видео с cookie согласия (обход стенки согласия в ЕС).
+Источники (по порядку):
+1. youtube-transcript-api (библиотека)
+2. Собственный запрос к innertube API (ANDROID-клиент) + парсинг страницы
+3. yt-dlp (свежие extractor'ы, поддержка прокси и cookies)
+
 Все сетевые вызовы идут через _robust_get: браузерный User-Agent,
 таймаут и повторы для временных сбоев (429/5xx/сеть).
+Опционально: прокси через env var PROXY_URL.
 """
 from __future__ import annotations
 
 import html as html_mod
 import json
+import os
 import re
+import subprocess
+import tempfile
 import time
 import urllib.parse
 from typing import Callable, List, Optional
@@ -34,6 +37,10 @@ INNERTUBE_VERSION = "20.10.38"
 INNERTUBE_UA = f"com.google.android.youtube/{INNERTUBE_VERSION} (Linux; U; Android 14)"
 REQUEST_TIMEOUT = 20
 
+# Опциональный прокси (например, ScraperAPI, BrightData)
+PROXY_URL: Optional[str] = os.environ.get("PROXY_URL") or None
+PROXIES = {"https": PROXY_URL, "http": PROXY_URL} if PROXY_URL else None
+
 
 class _Retry(Exception):
     """Временный сбой: 429/5xx/сеть — стоит повторить запрос."""
@@ -48,7 +55,8 @@ def _robust_get(url: str, headers: Optional[dict] = None, data: Optional[dict] =
     last: Optional[Exception] = None
     for attempt in range(1, tries + 1):
         try:
-            res = requests.get(url, headers=base, data=data, timeout=REQUEST_TIMEOUT)
+            res = requests.get(url, headers=base, data=data, timeout=REQUEST_TIMEOUT,
+                               proxies=PROXIES)
             if res.status_code == 429 or res.status_code >= 500:
                 raise _Retry(f"HTTP {res.status_code}")
             return res
@@ -67,7 +75,8 @@ def _robust_post_json(url: str, payload: dict, headers: Optional[dict] = None,
     last: Optional[Exception] = None
     for attempt in range(1, tries + 1):
         try:
-            res = requests.post(url, json=payload, headers=base, timeout=REQUEST_TIMEOUT)
+            res = requests.post(url, json=payload, headers=base, timeout=REQUEST_TIMEOUT,
+                                proxies=PROXIES)
             if res.status_code == 429 or res.status_code >= 500:
                 raise _Retry(f"HTTP {res.status_code}")
             return res
@@ -80,7 +89,7 @@ def _robust_post_json(url: str, payload: dict, headers: Optional[dict] = None,
 
 def _error_text(e: Exception) -> str:
     raw = str(e)
-    return re.sub(r"^\[YoutubeTranscript\]\s*🚨\s*", "", raw)
+    return re.sub(r"^[YoutubeTranscript]\s🚨\s", "", raw)
 
 
 def _humanize_error(text: str) -> str:
@@ -138,7 +147,6 @@ def _to_fragments(raw: List[dict]) -> List[dict]:
 # ------------------------------------------------------------
 # Собственные источники списка дорожек субтитров
 # ------------------------------------------------------------
-
 def _extract_json_object(page_html: str, var_name: str) -> Optional[dict]:
     token = f"var {var_name} = "
     start = page_html.find(token)
@@ -197,7 +205,6 @@ def _tracks_via_innertube(video_id: str) -> List[dict]:
 
 
 def _tracks_via_page(video_id: str) -> List[dict]:
-    # SOCS=CAI закрывает стенку согласия cookie в странах ЕС
     res = _robust_get(f"https://www.youtube.com/watch?v={video_id}",
                       headers={"Cookie": "SOCS=CAI"})
     if not res.ok:
@@ -221,7 +228,6 @@ def _tracks_via_page(video_id: str) -> List[dict]:
 def _list_tracks(video_id: str, on_log: Optional[Logger] = None) -> List[dict]:
     reasons: List[str] = []
     empty_evidence = False
-
     try:
         tracks = _tracks_via_innertube(video_id)
         if tracks:
@@ -232,7 +238,6 @@ def _list_tracks(video_id: str, on_log: Optional[Logger] = None) -> List[dict]:
         if on_log:
             on_log(f"ℹ️ Внутренний API YouTube: {reason} — пробую через страницу видео")
         reasons.append(reason)
-
     try:
         tracks = _tracks_via_page(video_id)
         if tracks:
@@ -240,7 +245,6 @@ def _list_tracks(video_id: str, on_log: Optional[Logger] = None) -> List[dict]:
         empty_evidence = True
     except Exception as e:
         reasons.append(_humanize_error(_error_text(e)))
-
     if empty_evidence:
         raise RuntimeError("NO_SUBTITLES_AT_ALL")
     raise RuntimeError("; ".join(reasons))
@@ -273,20 +277,18 @@ def _decode_entities(text: str) -> str:
 
 def _parse_transcript_xml(xml_text: str, lang: str) -> List[dict]:
     results: List[dict] = []
-    # Современный формат srv3: <p t="мс" d="мс"><s>слово</s>...</p>
     for m in re.finditer(r'<p\s+t="(\d+)"\s+d="(\d+)"[^>]*>([\s\S]*?)</p>', xml_text):
         text = ""
         for s in re.finditer(r"<s[^>]*>([^<]*)</s>", m.group(3)):
             text += s.group(1)
         if not text:
-            text = re.sub(r"<[^>]+>", "", m.group(3))
+            text = re.sub(r"<[^>]+>", " ", m.group(3))
         text = _decode_entities(text).strip()
         if text:
             results.append({"text": text, "duration": int(m.group(2)),
                             "offset": int(m.group(1)), "lang": lang})
     if results:
         return results
-    # Классический формат: <text start="с" dur="с">текст</text>
     classic: List[dict] = []
     for m in re.finditer(r'<text start="([^"]*)" dur="([^"]*)">([^<]*)</text>', xml_text):
         classic.append({"text": _decode_entities(m.group(3)), "duration": float(m.group(2)),
@@ -313,13 +315,11 @@ def _fragments_from_track(track: dict) -> List[dict]:
 # ------------------------------------------------------------
 # Библиотечный источник (youtube-transcript-api)
 # ------------------------------------------------------------
-
 def _try_library(video_id: str, langs: List[str]) -> dict:
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
     except ImportError:
         return {"ok": None, "reason": "Библиотека субтитров не установлена."}
-
     candidates = langs if langs else [None]
     last_reason: Optional[str] = None
     for lang in candidates:
@@ -370,6 +370,168 @@ def _try_own(video_id: str, langs: List[str], on_log: Optional[Logger] = None) -
         return {"ok": None, "reason": reason}
 
 
+# ------------------------------------------------------------
+# yt-dlp источник (свежие extractor'ы, поддержка прокси)
+# ------------------------------------------------------------
+def _try_ytdlp(video_id: str, langs: List[str], on_log: Optional[Logger] = None) -> dict:
+    """Пытается получить субтитры через yt-dlp.
+    Возвращает dict в том же формате, что _try_library/_try_own.
+    """
+    try:
+        import yt_dlp
+    except ImportError:
+        return {"ok": None, "reason": "yt-dlp не установлен."}
+
+    if on_log:
+        on_log("⏳ Пробую получить субтитры через yt-dlp...")
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": langs or ["all"],
+        "outtmpl": tempfile.mktemp(suffix=".%(sub_lang)s.vtt"),
+    }
+    if PROXIES:
+        ydl_opts["proxy"] = PROXY_URL
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            if not info:
+                return {"ok": None, "reason": "yt-dlp: видео недоступно."}
+
+            subtitles = info.get("subtitles") or {}
+            automatic_captions = info.get("automatic_captions") or {}
+
+            # Ищем нужный язык: сначала ручные, потом авто
+            track_url = None
+            lang_found = None
+            is_auto = False
+
+            for want in (langs or []):
+                base = want.split("-")[0]
+                for source in (subtitles, automatic_captions):
+                    for key, entries in source.items():
+                        if key == want or key.split("-")[0] == base:
+                            # Берём первый доступный формат (vtt предпочтительнее)
+                            entries_sorted = sorted(entries, key=lambda e: e.get("ext", ""))
+                            track_url = entries_sorted[0].get("url")
+                            lang_found = key
+                            is_auto = (source is automatic_captions)
+                            break
+                    if track_url:
+                        break
+                if track_url:
+                    break
+
+            # Если конкретный язык не найден — берём любой
+            if not track_url:
+                for source in (subtitles, automatic_captions):
+                    for key, entries in source.items():
+                        if entries:
+                            entries_sorted = sorted(entries, key=lambda e: e.get("ext", ""))
+                            track_url = entries_sorted[0].get("url")
+                            lang_found = key
+                            is_auto = (source is automatic_captions)
+                            break
+                    if track_url:
+                        break
+
+            if not track_url:
+                return {"ok": None,
+                        "reason": "yt-dlp: субтитры не найдены ни на одном языке."}
+
+            # Скачиваем VTT
+            res = _robust_get(track_url)
+            if not res.ok:
+                return {"ok": None, "reason": f"yt-dlp: HTTP {res.status_code} при загрузке субтитров."}
+
+            fragments = _parse_vtt(res.text, lang_found or "??")
+            if not fragments:
+                return {"ok": None, "reason": "yt-dlp: файл субтитров пуст."}
+
+            return {
+                "ok": {
+                    "transcript": fragments,
+                    "lang": lang_found or "??",
+                    "isGenerated": is_auto,
+                },
+                "reason": None,
+            }
+    except Exception as e:
+        reason = _humanize_error(str(e))
+        return {"ok": None, "reason": f"yt-dlp: {reason}"}
+
+
+def _parse_vtt(vtt_text: str, lang: str) -> List[dict]:
+    """Парсит VTT-субтитры в список фрагментов."""
+    results: List[dict] = []
+    # Убираем WEBVTT header и NOTE блоки
+    lines = vtt_text.split("\n")
+    current_start = None
+    current_dur = None
+    current_text: List[str] = []
+
+    def _ts_to_seconds(ts: str) -> float:
+        # Формат: HH:MM:SS.mmm или MM:SS.mmm
+        ts = ts.strip()
+        if "-->" in ts:
+            ts = ts.split("-->")[0].strip()
+        parts = ts.split(":")
+        if len(parts) == 3:
+            h, m, s = parts
+            return int(h) * 3600 + int(m) * 60 + float(s)
+        elif len(parts) == 2:
+            m, s = parts
+            return int(m) * 60 + float(s)
+        return 0.0
+
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("WEBVTT") or line.startswith("NOTE") or line.startswith("STYLE"):
+            continue
+        if "-->" in line:
+            # Сохраняем предыдущий блок
+            if current_start is not None and current_text:
+                text = " ".join(current_text).strip()
+                # Убираем VTT-теги (<c>, </c>, <b>, и т.д.)
+                text = re.sub(r"<[^>]+>", "", text).strip()
+                if text:
+                    results.append({
+                        "text": text,
+                        "start": current_start,
+                        "duration": current_dur or 3.0,
+                        "lang": lang,
+                    })
+            parts = line.split("-->")
+            current_start = _ts_to_seconds(parts[0])
+            end = _ts_to_seconds(parts[1]) if len(parts) > 1 else current_start + 3.0
+            current_dur = end - current_start
+            current_text = []
+        elif line.replace(".", "").replace(",", "").replace(":", "").replace("-", "").isdigit():
+            # Номер блока — пропускаем
+            continue
+        else:
+            current_text.append(line)
+
+    # Последний блок
+    if current_start is not None and current_text:
+        text = " ".join(current_text).strip()
+        text = re.sub(r"<[^>]+>", "", text).strip()
+        if text:
+            results.append({
+                "text": text,
+                "start": current_start,
+                "duration": current_dur or 3.0,
+                "lang": lang,
+            })
+
+    return results
+
+
 def _is_fatal(reason: str) -> bool:
     kind = _error_kind(reason)
     return kind in ("blocked", "unavailable")
@@ -404,25 +566,36 @@ def get_transcript(video_id: str, on_log: Optional[Logger] = None,
         on_progress(8, "Ищу русские субтитры...")
     if on_log:
         on_log("⏳ Ищу русские субтитры...")
+
     ru = _try_library(video_id, ["ru"])
     if ru["ok"]:
         if on_log:
-            on_log("✅ Найдены русские субтитры")
+            on_log("✅ Найдены русские субтитры (библиотека)")
         return dict(ru["ok"])
     if ru["reason"]:
         last_reason = ru["reason"]
         if on_log:
-            on_log(f"ℹ️ Русские субтитры: {ru['reason']}")
+            on_log(f"ℹ️ Русские субтитры (библиотека): {ru['reason']}")
 
     ru_own = _try_own(video_id, ["ru"], on_log)
     if ru_own["ok"]:
         if on_log:
-            on_log("✅ Найдены русские субтитры")
+            on_log("✅ Найдены русские субтитры (innertube)")
         return dict(ru_own["ok"])
     if ru_own["reason"]:
         last_reason = ru_own["reason"]
         if on_log:
-            on_log(f"ℹ️ Русские субтитры: {ru_own['reason']}")
+            on_log(f"ℹ️ Русские субтитры (innertube): {ru_own['reason']}")
+
+    ru_ytdlp = _try_ytdlp(video_id, ["ru"], on_log)
+    if ru_ytdlp["ok"]:
+        if on_log:
+            on_log("✅ Найдены русские субтитры (yt-dlp)")
+        return dict(ru_ytdlp["ok"])
+    if ru_ytdlp["reason"]:
+        last_reason = ru_ytdlp["reason"]
+        if on_log:
+            on_log(f"ℹ️ Русские субтитры (yt-dlp): {ru_ytdlp['reason']}")
 
     if _is_fatal(last_reason):
         if on_log:
@@ -434,55 +607,74 @@ def get_transcript(video_id: str, on_log: Optional[Logger] = None,
         on_progress(15, "Ищу английские субтитры...")
     if on_log:
         on_log("ℹ️ Ищу английские субтитры...")
+
     en = _try_library(video_id, ["en", "en-US", "en-GB"])
     if en["ok"]:
         if on_log:
-            on_log("ℹ️ Найдены английские субтитры")
+            on_log("ℹ️ Найдены английские субтитры (библиотека)")
         return _translate_or_keep(en["ok"], on_log, on_progress)
     if en["reason"]:
         last_reason = en["reason"]
         if on_log:
-            on_log(f"ℹ️ Английские субтитры: {en['reason']}")
+            on_log(f"ℹ️ Английские субтитры (библиотека): {en['reason']}")
 
     en_own = _try_own(video_id, ["en", "en-US", "en-GB"], on_log)
     if en_own["ok"]:
         if on_log:
-            on_log("ℹ️ Найдены английские субтитры")
+            on_log("ℹ️ Найдены английские субтитры (innertube)")
         return _translate_or_keep(en_own["ok"], on_log, on_progress)
     if en_own["reason"]:
         last_reason = en_own["reason"]
         if on_log:
-            on_log(f"ℹ️ Английские субтитры: {en_own['reason']}")
+            on_log(f"ℹ️ Английские субтитры (innertube): {en_own['reason']}")
+
+    en_ytdlp = _try_ytdlp(video_id, ["en", "en-US", "en-GB"], on_log)
+    if en_ytdlp["ok"]:
+        if on_log:
+            on_log("ℹ️ Найдены английские субтитры (yt-dlp)")
+        return _translate_or_keep(en_ytdlp["ok"], on_log, on_progress)
+    if en_ytdlp["reason"]:
+        last_reason = en_ytdlp["reason"]
+        if on_log:
+            on_log(f"ℹ️ Английские субтитры (yt-dlp): {en_ytdlp['reason']}")
 
     if _is_fatal(last_reason):
         if on_log:
             on_log(f"❌ {last_reason}")
         return _unavailable(last_reason)
 
-    # 3. Любой доступный язык, текст сохраняется в оригинале
+    # 3. Любой доступный язык
     if on_progress:
         on_progress(15, "Ищу субтитры на языке оригинала...")
     if on_log:
         on_log("ℹ️ Ищу субтитры на языке оригинала...")
+
     any_lang = _try_library(video_id, [])
     if any_lang["ok"]:
         if on_log:
-            on_log(f"⚠️ Найдены только субтитры на языке: {any_lang['ok']['lang']}")
+            on_log(f"⚠️ Найдены только субтитры на языке: {any_lang['ok']['lang']} (библиотека)")
             on_log("⚠️ Текст будет сохранён в оригинале!")
         return dict(any_lang["ok"])
     if any_lang["reason"]:
         last_reason = any_lang["reason"]
-        if on_log:
-            on_log(f"ℹ️ Субтитры оригинала: {any_lang['reason']}")
 
     any_own = _try_own(video_id, [], on_log)
     if any_own["ok"]:
         if on_log:
-            on_log(f"⚠️ Найдены только субтитры на языке: {any_own['ok']['lang']}")
+            on_log(f"⚠️ Найдены только субтитры на языке: {any_own['ok']['lang']} (innertube)")
             on_log("⚠️ Текст будет сохранён в оригинале!")
         return dict(any_own["ok"])
     if any_own["reason"]:
         last_reason = any_own["reason"]
+
+    any_ytdlp = _try_ytdlp(video_id, [], on_log)
+    if any_ytdlp["ok"]:
+        if on_log:
+            on_log(f"⚠️ Найдены только субтитры на языке: {any_ytdlp['ok']['lang']} (yt-dlp)")
+            on_log("⚠️ Текст будет сохранён в оригинале!")
+        return dict(any_ytdlp["ok"])
+    if any_ytdlp["reason"]:
+        last_reason = any_ytdlp["reason"]
 
     if on_log:
         on_log(f"❌ {last_reason}")
@@ -491,9 +683,7 @@ def get_transcript(video_id: str, on_log: Optional[Logger] = None,
 
 # ------------------------------------------------------------
 # Перевод через альтернативные бесплатные сервисы
-# (чанкование по 900 симв., критерий успеха >50% частей, иначе следующий движок)
 # ------------------------------------------------------------
-
 def _chunk_text(full_text: str, chunk_size: int = 900) -> List[str]:
     chunks: List[str] = []
     i = 0
@@ -518,14 +708,13 @@ def _translate_chunk_google(text: str) -> Optional[str]:
         data = res.json()
         if not isinstance(data, list) or not isinstance(data[0], list):
             return None
-        return "".join(part[0] if isinstance(part, list) else "" for part in data[0])
+        return " ".join(part[0] if isinstance(part, list) else "" for part in data[0])
     except Exception:
         return None
 
 
 def _translate_chunk_mymemory(text: str) -> Optional[str]:
     try:
-        # MyMemory принимает максимум ~500 байт на запрос
         sentences = re.split(r"(?<=[.!?])\s+", text)
         out: List[str] = []
         for s in sentences:
@@ -536,7 +725,7 @@ def _translate_chunk_mymemory(text: str) -> Optional[str]:
                 return None
             data = res.json()
             out.append((data.get("responseData") or {}).get("translatedText") or s)
-        return " ".join(out)
+        return "  ".join(out)
     except Exception:
         return None
 
@@ -553,18 +742,15 @@ def _translate_with_alternatives(raw_transcript: List[dict], on_log: Optional[Lo
         on_log("⏳ Подготовка текста к переводу...")
     if on_progress:
         on_progress(25, "Подготовка текста...")
-
     full_text = " ".join(f["text"].strip() for f in raw_transcript if f["text"].strip())
     chunks = _chunk_text(full_text)
     success_engine: Optional[str] = None
     translated_chunks: List[str] = []
-
     for engine_idx, engine in enumerate(_ENGINES):
         if on_log:
             on_log(f"🔄 Пробую движок: {engine['name']}...")
         if on_progress:
             on_progress(30 + engine_idx * 15, f"Пробую {engine['name']}...")
-
         results: List[str] = []
         success_count = 0
         for i, chunk in enumerate(chunks):
@@ -580,7 +766,6 @@ def _translate_with_alternatives(raw_transcript: List[dict], on_log: Optional[Lo
                     on_log(f"⚠️ Ошибка при переводе части {i + 1} ({engine['name']})")
                 results.append(chunk)
             time.sleep(0.5)
-
         if success_count > len(chunks) * 0.5:
             success_engine = engine["name"]
             if on_log:
@@ -590,12 +775,10 @@ def _translate_with_alternatives(raw_transcript: List[dict], on_log: Optional[Lo
             break
         if on_log:
             on_log(f"⚠️ Движок {engine['name']} не справился, пробую следующий...")
-
     if not success_engine:
         if on_log:
             on_log("❌ Ни один движок не справился. Будет сохранён оригинальный текст.")
         return None
-
     translated_text = " ".join(translated_chunks)
     safe_text = (translated_text
                  .replace(". ", ".|")
@@ -608,7 +791,6 @@ def _translate_with_alternatives(raw_transcript: List[dict], on_log: Optional[Lo
         if s:
             result.append({"text": s, "start": start_time, "duration": 5})
             start_time += 5
-
     if on_progress:
         on_progress(60, f"✅ Перевод завершён ({success_engine})")
     if on_log:
